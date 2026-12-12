@@ -6,6 +6,13 @@ const VERSION = 7;
 const DEFAULT_ITERATIONS_V6 = 250000;
 const DEFAULT_ITERATIONS_V7 = 320000;
 const MAX_MESSAGE_BYTES = 50000;
+const MAX_PACKAGE_CHARS = 256 * 1024;
+const MAX_KDF_ITERATIONS = 1000000;
+function validateIterations(value) {
+  const n=Number(value);
+  if(!Number.isSafeInteger(n)||n<1||n>MAX_KDF_ITERATIONS)throw new Error('鍵導出の反復回数が範囲外です。');
+  return n;
+}
 const TAG_BYTES = 16;
 
 const $ = (id) => document.getElementById(id);
@@ -101,6 +108,7 @@ async function sha256(bytes) {
 }
 
 async function deriveSeed(password, salt, iterations) {
+  iterations=validateIterations(iterations);
   const material = await crypto.subtle.importKey('raw', utf8Bytes(password), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material, 256);
   return new Uint8Array(bits);
@@ -198,10 +206,12 @@ function xorBytes(a, b) {
 }
 
 function parsePackage(text) {
+  if(typeof text!=='string'||text.length>MAX_PACKAGE_CHARS)throw new Error('ZETA DATAが上限を超えています。');
   let pkg;
   try { pkg = JSON.parse(text); }
   catch { throw new Error('ZETA DATAが正しくありません。'); }
 
+  if(!pkg||typeof pkg!=='object'||Array.isArray(pkg))throw new Error('ZETA DATAが正しくありません。');
   const marker = pkg.z || pkg.type || pkg.magic;
   if (marker !== 'ZETA2' && marker !== 'ZETA2CYPHER') throw new Error('ZETA DATAが正しくありません。');
 
@@ -210,8 +220,8 @@ function parsePackage(text) {
   const iterations = pkg.n || (pkg.kdf && pkg.kdf.iterations) || DEFAULT_ITERATIONS_V6;
   const data = pkg.data || pkg.d || pkg.cipher;
 
-  if (!salt || !data) throw new Error('ZETA DATAが正しくありません。');
-  return { version, salt, iterations: Number(iterations), data, length: Number(pkg.length || 0) };
+  if (typeof salt!=='string'||typeof data!=='string'||!salt||!data) throw new Error('ZETA DATAが正しくありません。');
+  return { version, salt, iterations: validateIterations(iterations), data, length: Number(pkg.length || 0) };
 }
 
 async function makeTagV7(authKeyBytes, salt, length, cipher) {
@@ -309,6 +319,7 @@ async function decode() {
     const pkg = parsePackage(text);
     const salt = base64ToBytes(pkg.salt);
     const dataBytes = base64ToBytes(pkg.data);
+    if(salt.length!==16||dataBytes.length<16||dataBytes.length>MAX_MESSAGE_BYTES+32)throw new Error('ZETA DATAのサイズが正しくありません。');
     const decoded = pkg.version >= 7
       ? await decodeV7(pkg, password, salt, dataBytes)
       : await decodeV6(pkg, password, salt, dataBytes);
@@ -350,10 +361,13 @@ function downloadCipher() {
 async function loadCipherFile(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
-  refs.cipherInput.value = await file.text();
-  refs.plainOutput.value = '';
-  setStatus('読み込みました。', 'ok');
-  event.target.value = '';
+  try {
+    if(file.size>MAX_PACKAGE_CHARS)throw new Error('ZETA DATAが上限を超えています。');
+    refs.cipherInput.value = await file.text();
+    refs.plainOutput.value = '';
+    setStatus('読み込みました。', 'ok');
+  } catch(err){setStatus(err.message||String(err),'error');}
+  finally {event.target.value='';}
 }
 
 function togglePassword(input, button) {
@@ -362,17 +376,7 @@ function togglePassword(input, button) {
   button.textContent = showing ? '表示' : '隠す';
 }
 
-async function cleanupOldServiceWorkers() {
-  if (!('serviceWorker' in navigator)) return;
-  try {
-    const regs = await navigator.serviceWorker.getRegistrations();
-    for (const reg of regs) await reg.unregister();
-    if ('caches' in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map(key => caches.delete(key)));
-    }
-  } catch {}
-}
+// Obsolete service workers are not removed automatically: other apps may share this origin.
 
 $('encodeBtn').addEventListener('click', encode);
 $('decodeBtn').addEventListener('click', decode);
@@ -399,4 +403,3 @@ $('clearDecodeBtn').addEventListener('click', () => {
 $('showEncodePassword').addEventListener('click', () => togglePassword(refs.encodePassword, $('showEncodePassword')));
 $('showDecodePassword').addEventListener('click', () => togglePassword(refs.decodePassword, $('showDecodePassword')));
 
-cleanupOldServiceWorkers();
